@@ -1,0 +1,37 @@
+# Unity local state and build output
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Bb]uild/
+/[Bb]uilds/
+/.utmp/
+/MemoryCaptures/
+/Recordings/
+
+# YooAsset build reports, bundles and generated Android player content
+/Bundles/
+/Assets/StreamingAssets/yoo/GuessYGO/
+/Assets/StreamingAssets/yoo/GuessYGO.meta
+/Assets/StreamingAssets/yoo.meta
+/Assets/StreamingAssets.meta
+
+# Optional demos from the embedded YooAsset package
+/Packages/com.tuyoogame.yooasset/Samples~/
+
+# Editor and IDE files generated for this workspace
+/.vscode/
+/.vs/
+/.idea/
+/*.csproj
+/*.sln
+/*.slnx
+/*.user
+/*.userprefs
+
+# Local signing keys and OS metadata
+*.keystore
+*.jks
+.DS_Store
+Thumbs.db

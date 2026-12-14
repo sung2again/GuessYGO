@@ -1,0 +1,65 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 185f6993d5150494d98da50e26cb1c25, type: 3}
+  m_Name: BundleCollectorSetting
+  m_EditorClassIdentifier:
+  ShowPackageView: 0
+  ShowEditorAlias: 0
+  UniqueBundleName: 0
+  Packages:
+  - PackageName: GuessYGO
+    PackageDesc:
+    EnableAddressable: 1
+    SupportExtensionless: 1
+    LocationToLower: 0
+    IncludeAssetGUID: 0
+    AutoCollectShaders: 1
+    IgnoreRuleName: NormalIgnoreRule
+    Groups:
+    - GroupName: Startup
+      AssetTags: Startup
+      ActiveRuleName: EnableGroup
+      Collectors:
+      - CollectPath: Assets/GuessYGO/GameAssets/Fonts
+        CollectorGUID: e2277f5cd63340ddb0e2034954f78d5a
+        CollectorType: 0
+        AddressRuleName: AddressByFileName
+        PackRuleName: PackGroup
+        FilterRuleName: CollectAll
+      - CollectPath: Assets/GuessYGO/GameAssets/Interface/HomeCards.png
+        CollectorGUID: 9ba148e1fb5647bcb5021c3b28b17f5f
+        CollectorType: 0
+        AddressRuleName: AddressByFileName
+        PackRuleName: PackGroup
+        FilterRuleName: CollectAll
+      - CollectPath: Assets/GuessYGO/GameAssets/Interface/HomeIllustration.jpg
+        CollectorGUID: d62b7fbe4a544a4ba87ae13f9d5bfbe7
+        CollectorType: 0
+        AddressRuleName: AddressByFileName
+        PackRuleName: PackGroup
+        FilterRuleName: CollectAll
+      - CollectPath: Assets/GuessYGO/GameAssets/PopularCards.json
+        CollectorGUID: bed03f6092a9546e9a41c6266b0c1b36
+        CollectorType: 0
+        AddressRuleName: AddressByFileName
+        PackRuleName: PackGroup
+        FilterRuleName: CollectAll
+    - GroupName: CardArt
+      AssetTags: CardArt
+      ActiveRuleName: EnableGroup
+      Collectors:
+      - CollectPath: Assets/GuessYGO/GameAssets/CardArt
+        CollectorGUID: 42359ca8d2f24432f8f7a56f6d83ac8f
+        CollectorType: 0
+        AddressRuleName: AddressByFileName
+        PackRuleName: PackSeparately
+        FilterRuleName: CollectAll
