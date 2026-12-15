@@ -15,6 +15,7 @@ namespace GuessYGO
         {
             bool modeChanged = viewport.Compact != next.Compact;
             viewport = next;
+            updates.Resize(next);
             frame.sizeDelta = next.Size;
             if (page == null)
                 return;
@@ -65,8 +66,13 @@ namespace GuessYGO
             if (inRoom)
             {
                 ui.Box(chrome, "Header backing", 0, 0, width, 58, Deep);
-                ui.Metric(chrome, "GUESS YGO", 16, 4, 155, 50, 26, Ink);
-                ui.Action(chrome, "离开房间", width - 106, 6, 94, 46, LeaveRoom);
+                if (solo != null)
+                    SoloHeader();
+                else
+                {
+                    ui.Metric(chrome, "GUESS YGO", 16, 4, 155, 50, 26, Ink);
+                    ui.Action(chrome, "离开房间", width - 106, 6, 94, 46, LeaveRoom);
+                }
             }
             else
             {
@@ -74,7 +80,7 @@ namespace GuessYGO
                 ui.Label(chrome, "◇", 18, 12, 30, 30, 23, Deep, TextAnchor.MiddleCenter, true);
                 ui.Label(chrome, "◆", 18, 12, 30, 30, 10, Deep, TextAnchor.MiddleCenter, true);
                 ui.Metric(chrome, "GUESS YGO", 58, 4, 155, 50, 24, Ink);
-                ui.Label(chrome, $"2–8 人   /   每房间 {RoomGame.RoomPoolSize} 张卡   /   局域网联机",
+                ui.Label(chrome, $"单人或联机   /   {RoomGame.RoomPoolSize} 张卡   /   最多 8 人",
                     width - 375, 5, 356, 48, 16, Green, TextAnchor.MiddleRight);
             }
         }
@@ -82,9 +88,9 @@ namespace GuessYGO
         private void LeaveRoom()
         {
             if (lastRoom.self == lastRoom.host)
-                Confirm("关闭房间？", "离开后，所有玩家将断开连接。", "关闭房间", app.Leave);
+                Confirm("关闭房间？", "离开后，所有玩家将断开连接。", "关闭房间", Leave);
             else
-                app.Leave();
+                Leave();
         }
 
         private void CreateRoomViewport()

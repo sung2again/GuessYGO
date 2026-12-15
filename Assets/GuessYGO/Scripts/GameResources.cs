@@ -16,6 +16,7 @@ namespace GuessYGO
         public Font DisplayFont { get; private set; }
         public Texture2D Illustration { get; private set; }
         public CardPool Snapshot { get; private set; }
+        public bool BackgroundFinished { get; private set; }
 
         public IEnumerator Prepare(string remoteUrl, Action<string, float> report)
         {
@@ -92,6 +93,7 @@ namespace GuessYGO
             downloader = Package.CreateResourceDownloader(new ResourceDownloaderOptions(2, 2));
             downloader.StartDownload();
             yield return downloader;
+            BackgroundFinished = true;
             if (downloader.Status != EOperationStatus.Succeeded)
                 Debug.LogWarning("后台资源下载未完成：" + downloader.Error);
             downloader = null;

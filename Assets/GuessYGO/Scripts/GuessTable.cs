@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using QFramework;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -8,7 +10,7 @@ using static GuessYGO.TableCanvas;
 
 namespace GuessYGO
 {
-    internal sealed partial class GuessTable : IDisposable
+    internal sealed partial class GuessTable : IController, IUnRegisterList, IDisposable
     {
         private enum ScreenPage { None, Home, Lobby, Hand, Results }
 
@@ -41,7 +43,9 @@ namespace GuessYGO
         private readonly TableCanvas ui;
         private readonly TableMotion motion = new TableMotion();
         private readonly CardArt art;
-        private readonly GuessYGOApp app;
+        public IArchitecture GetArchitecture() => GameArchitecture.Interface;
+        public List<IUnRegister> UnregisterList { get; } = new List<IUnRegister>();
+        private readonly PoolUpdateView updates;
         private readonly RectTransform frame;
         private readonly RectTransform homeCards;
         private RectTransform chrome;
@@ -75,9 +79,8 @@ namespace GuessYGO
         private RoomView lastRoom;
         private bool canGuess;
 
-        public GuessTable(Transform canvas, GuessYGOApp app, GameResources resources, Font startupFont)
+        public GuessTable(Transform canvas, GameResources resources, Font startupFont)
         {
-            this.app = app;
             ui = new TableCanvas(resources, startupFont);
             art = new CardArt(resources.Package);
             nickname = PlayerPrefs.GetString(NicknamePreference, "");
@@ -88,11 +91,47 @@ namespace GuessYGO
             frame.anchoredPosition = Vector2.zero;
             homeCards = ui.HomeCards(frame);
             homeCards.gameObject.SetActive(false);
+            updates = new PoolUpdateView(canvas, ui, motion);
         }
+
+        public void Bind()
+        {
+            var model = this.GetModel<GameUIModel>();
+            model.Catalog.RegisterWithInitValue(SetSearchCards).AddToUnregisterList(this);
+            this.RegisterEvent<CardArtwork>(item => art.Add(item.Id, item.Bytes)).AddToUnregisterList(this);
+            this.RegisterEvent<TableNotice>(item => ShowNotice(item.Message)).AddToUnregisterList(this);
+            model.Table.RegisterWithInitValue(Render).AddToUnregisterList(this);
+        }
+
+        private void Render(TableState state)
+        {
+            solo = state.Solo;
+            if (state.Room == null)
+            {
+                entryFormVisible = state.Connecting || connecting || state.Message != null;
+                connecting = state.Connecting;
+                art.ClearRoom();
+                Home(state.Message);
+                return;
+            }
+
+            if (lastRoom == null && solo == null)
+                RememberConnection(state.Room);
+            ShowRoom(state.Room);
+        }
+
+        private void Play(string action, int value = 0) =>
+            this.SendCommand(new PlayCommand { Action = new RoomCommand { action = action, value = value } });
+
+        private void Leave() => this.SendCommand<LeaveRoomCommand>();
 
         public void Tick()
         {
             motion.Tick();
+            updates.Tick();
+            if (browser != null && browser.Pump(host: false))
+                DrawNearby();
+            UpdateCountdown();
             if (focusSubmitFrame >= 0 && Time.frameCount >= focusSubmitFrame)
             {
                 focusSubmitFrame = -1;
@@ -108,7 +147,7 @@ namespace GuessYGO
                 return;
             }
             if (connecting && keyboard.escapeKey.wasPressedThisFrame)
-                app.Leave();
+                Leave();
             if (guessEntry == null || !guessEntry.isFocused || guessMatches.Length == 0)
                 return;
             if (keyboard.downArrowKey.wasPressedThisFrame)
@@ -117,7 +156,7 @@ namespace GuessYGO
                 HighlightGuess(-1);
         }
 
-        public void RememberConnection(RoomView view)
+        private void RememberConnection(RoomView view)
         {
             SeatView player = Array.Find(view.seats, seat => seat.id == view.self);
             if (player == null)
@@ -128,18 +167,14 @@ namespace GuessYGO
             PlayerPrefs.Save();
         }
 
-        public void AddArtwork(int cardId, byte[] image) => art.Add(cardId, image);
-
-        public void ClearArtwork() => art.ClearRoom();
-
-        public void SetSearchCards(Card[] cards)
+        private void SetSearchCards(Card[] cards)
         {
             guessSearch = new CardSearch(cards);
             if (guessEntry != null)
                 SearchGuesses(guessEntry.text);
         }
 
-        public void Home(string message = null)
+        private void Home(string message = null)
         {
             lastRoom = null;
             bool entering = ResetPage(ScreenPage.Home);
@@ -149,8 +184,9 @@ namespace GuessYGO
             ui.Heading(homeMenu, "猜卡局", 270, 0, 270, 103, 84, Gold);
             ui.Label(homeMenu, "看别人的牌，猜自己的那张。", 0, 111, 540, 46, 28, Paper, TextAnchor.MiddleCenter);
 
-            HomeTile("创建房间", "＋", 201, Gold, () => OpenHomeForm(false), entering);
-            HomeTile("加入房间", "→", 319, Paper, () => OpenHomeForm(true), entering);
+            HomeTile("单人模式", "AI", 0, 201, 540, Gold, () => this.SendCommand<PlaySoloCommand>(), entering);
+            HomeTile("创建房间", "＋", 0, 319, 262, Paper, () => OpenHomeForm(false), entering);
+            HomeTile("加入房间", "→", 278, 319, 262, Paper, () => OpenHomeForm(true), entering);
             Button rules = ui.Action(homeMenu, "玩法说明", 130, 420, 280, 80, ShowRules, showCaption: false);
             rules.targetGraphic.color = Color.clear;
             ui.Label(rules.transform, "玩法说明", 0, 0, 280, 80, 26, Ink, TextAnchor.MiddleCenter);
@@ -163,16 +199,24 @@ namespace GuessYGO
                 BuildHomeForm(message);
         }
 
-        private void HomeTile(string title, string icon, float y, Color color, Action clicked, bool animate)
+        private void HomeTile(string title, string icon, float x, float y, float width, Color color, Action clicked, bool animate)
         {
-            RectTransform tile = Place(homeMenu, title + " tile", 0, y, 540, 98);
-            ui.Box(tile, "Tile shadow", 0, 6, 540, 98, new Color(0, 0, 0, 0.32f));
-            Button control = ui.Action(tile, title, 0, 0, 540, 98, clicked, showCaption: false);
+            RectTransform tile = Place(homeMenu, title + " tile", x, y, width, 98);
+            ui.Box(tile, "Tile shadow", 0, 6, width, 98, new Color(0, 0, 0, 0.32f));
+            Button control = ui.Action(tile, title, 0, 0, width, 98, clicked, showCaption: false);
             control.targetGraphic.color = color;
-            ui.Label(control.transform, icon, 22, -2, 74, 98, 42, Deep, TextAnchor.MiddleCenter, true);
-            Rule(control.transform, 112, 24, 2, 50, new Color(0.10f, 0.24f, 0.34f, 0.22f));
-            ui.Heading(control.transform, title, 122, 0, 296, 98, 38, Deep, TextAnchor.MiddleCenter);
-            ui.Stripes(control.transform, 462, 36, 47, 26, new Color(0.10f, 0.24f, 0.34f, 0.30f));
+            if (color == Gold)
+            {
+                ui.Metric(control.transform, icon, 22, 0, 74, 98, 47, Deep, TextAnchor.MiddleCenter);
+                Rule(control.transform, 112, 24, 2, 50, new Color(0.10f, 0.24f, 0.34f, 0.22f));
+                ui.Label(control.transform, title, 122, -2, 296, 98, 38, Deep, TextAnchor.MiddleCenter, true);
+                ui.Stripes(control.transform, 462, 36, 47, 26, new Color(0.10f, 0.24f, 0.34f, 0.30f));
+            }
+            else
+            {
+                ui.Label(control.transform, icon, 12, -2, 64, 98, 35, Deep, TextAnchor.MiddleCenter, true);
+                ui.Heading(control.transform, title, 71, 0, 176, 98, 33, Deep, TextAnchor.MiddleCenter);
+            }
             CenterPivot((RectTransform)control.transform);
             control.gameObject.AddComponent<MenuTileFeedback>();
             if (animate)
@@ -195,7 +239,11 @@ namespace GuessYGO
 
         private void BuildHomeForm(string message)
         {
-            Transform form = Dialog(joinMode ? "加入房间" : "创建房间", 477);
+            bool search = joinMode && !connecting;
+            int offset = search ? 191 : 0;
+            Transform form = Dialog(joinMode ? "加入房间" : "创建房间", 477 + offset);
+            if (search)
+                Browse(form);
             ui.Label(form, "你的昵称", 31, 82, 402, 30, 16, Ink, bold: true);
             nameEntry = ui.Entry(form, "Nickname", "输入 1–16 字的昵称", nickname, 31, 118, 402, 52, 16);
             nameEntry.onValueChanged.AddListener(value => nickname = value);
@@ -203,40 +251,33 @@ namespace GuessYGO
             nameEntry.interactable = !connecting;
             if (joinMode)
             {
-                ui.Label(form, "房主地址", 31, 195, 402, 30, 16, Ink, bold: true);
-                ipEntry = ui.Entry(form, "Host address", "例如 192.168.1.20", address, 31, 231, 402, 52, 120);
+                ui.Label(form, "手动输入房主地址", 31, 195 + offset, 402, 30, 16, Ink, bold: true);
+                ipEntry = ui.Entry(form, "Host address", "例如 192.168.1.20", address, 31, 231 + offset, 402, 52, 120);
                 ipEntry.onValueChanged.AddListener(value => address = value);
                 ipEntry.onSubmit.AddListener(_ => EnterRoom());
                 ipEntry.interactable = !connecting;
             }
             else
             {
-                ui.Label(form, "创建后由你设定轮数并开始游戏。", 31, 201, 402, 73, 16, Muted);
+                ui.Label(form, "创建后可选择轮数、计分模式和每轮时长。", 31, 201, 402, 73, 16, Muted);
             }
 
-            notice = ui.Label(form, message ?? "同一 Wi-Fi 或有线局域网均可加入。", 31, 299, 402, 44,
+            notice = ui.Label(form, message ?? "同一 Wi-Fi 或有线局域网均可加入。", 31, 299 + offset, 402, 44,
                 15, message == null ? Muted : Red);
-            ui.Action(form, connecting ? "取消连接" : "返回", 31, 374, 120, 53, DismissModal);
+            ui.Action(form, connecting ? "取消连接" : "返回", 31, 374 + offset, 120, 53, DismissModal);
             ui.Action(form, connecting ? "正在连接…" : joinMode ? "加入房间  →" : "创建房间  →",
-                162, 374, 271, 53, EnterRoom, true, size: 18).interactable = !connecting;
+                162, 374 + offset, 271, 53, EnterRoom, true, size: 18).interactable = !connecting;
         }
 
         private void ShowRules()
         {
-            Transform panel = Dialog("玩法说明", 335);
-            ui.Label(panel, "每轮查看其他玩家的卡牌，猜出自己的那张。\n搜索卡名或别名，选定答案后提交。\n全员提交后翻牌，猜中得 1 分。",
-                31, 85, 402, 154, 17, Ink);
-            ui.Action(panel, "返回", 31, 255, 402, 47, DismissModal, true);
+            Transform panel = Dialog("玩法说明", 497);
+            ui.Label(panel, "每轮查看其他玩家的卡牌，猜出自己的那张。\n搜索卡名或别名，选定答案后提交。\n全员提交后翻牌。经典模式猜中得 1 分。\n\n联机提示模式中，不看提示猜中得 3 分。依次查看卡种、详细信息、部分卡名后，猜中分别得 2、1、1 分。限时局到点自动翻牌，未提交视为跳过。\n\n单人模式有 7 位 AI 同桌。根据卡名字数猜卡，点击聊天记录回看大家的猜测。",
+                31, 85, 402, 312, 17, Ink);
+            ui.Action(panel, "返回", 31, 417, 402, 47, DismissModal, true);
         }
 
-        public void Connecting(bool value, string message = null)
-        {
-            entryFormVisible = value || connecting || message != null;
-            connecting = value;
-            Home(message);
-        }
-
-        public void ShowRoom(RoomView room)
+        private void ShowRoom(RoomView room)
         {
             entryFormVisible = false;
             connecting = false;
@@ -261,10 +302,14 @@ namespace GuessYGO
                 if (newHand || controlsChanged)
                     BuildHandControls(room, self);
                 RefreshHand(room, self, previous);
+                if (solo != null && (newHand || controlsChanged))
+                    ScrollTo(room.phase == RoomPhase.Reveal ? ContentHeight : 0);
             }
+            if (solo != null)
+                UpdateSpeech();
         }
 
-        public void ShowNotice(string message)
+        private void ShowNotice(string message)
         {
             if (notice != null)
             {
@@ -322,8 +367,13 @@ namespace GuessYGO
             if (inRoom)
             {
                 ui.Label(header, "游戏王猜卡局", 114, 66, 320, 19, 13, Muted);
-                Pill(header, "局域网房间", 1101, 40, 137, Green);
-                ui.Action(header, "离开房间", 1254, 37, 138, 42, LeaveRoom);
+                if (solo != null)
+                    SoloHeader();
+                else
+                {
+                    Pill(header, "局域网房间", 1101, 40, 137, Green);
+                    ui.Action(header, "离开房间", 1254, 37, 138, 42, LeaveRoom);
+                }
             }
             if (inRoom)
                 Rule(header, 48, 103, 1344, 1, Line);
@@ -335,7 +385,7 @@ namespace GuessYGO
             }
             else
             {
-                ui.Label(header, "2–8 人   /   局域网联机", 1060, 33, 332, 49, 21, Green, TextAnchor.MiddleRight);
+                ui.Label(header, "AI 单人模式   /   2–8 人联机", 1060, 33, 332, 49, 21, Green, TextAnchor.MiddleRight);
                 ui.Label(header, $"每房间 {RoomGame.RoomPoolSize} 张热门卡", 48, 841, 380, 33, 17, Muted);
                 ui.Label(header, "卡牌资料与卡图 · 百鸽", 1010, 841, 382, 33, 16, Muted, TextAnchor.MiddleRight);
             }
@@ -345,6 +395,8 @@ namespace GuessYGO
         {
             notice = null;
             scores = null;
+            hintText = countdown = null;
+            hintButton = null;
             guessEntry = null;
             guessSubmit = null;
             guessSuggestions = null;
@@ -376,7 +428,7 @@ namespace GuessYGO
             ui.PanelBox(left, "Lobby status", 258, 221, 399, 248, Deep, Line);
             ui.Stripes(left, 426, 235, 62, 7, Gold);
             ui.Metric(left, room.seats.Length + " / 8", 294, 251, 325, 91, 82, Paper, TextAnchor.MiddleCenter);
-            ui.Heading(left, room.seats.Length >= 2 ? "等待房主发牌" : "邀请朋友入座",
+            ui.Heading(left, solo != null ? "1 人 + 7 AI" : room.seats.Length >= 2 ? "等待房主发牌" : "邀请朋友入座",
                 286, 345, 341, 37, 23, Ink, TextAnchor.MiddleCenter);
             Fit(ui.Label(left, room.poolStatus, 269, 399, 376, 32, 15,
                 room.poolCount > 0 ? Muted : Gold, TextAnchor.MiddleCenter), 11);
@@ -394,50 +446,28 @@ namespace GuessYGO
                 Fit(ui.Label(left, seat?.name ?? "空位", x + 4, position.y + 3, 120, 24,
                     16, seat == null ? Muted : Ink, TextAnchor.MiddleCenter, seat != null), 8);
                 string role = seat == null ? "" : seat.id == room.host ? "房主" : "玩家";
-                if (i == 0)
+                if (solo != null)
+                    role = i == 0 ? "你" : "AI 对手";
+                else if (i == 0)
                     role += " · 你";
                 ui.Label(left, role, x + 5, position.y + 27, 118, 22, 12, i == 0 ? Gold : Muted,
                     TextAnchor.MiddleCenter);
             }
 
+            if (solo != null)
+            {
+                SoloSettings(right, room);
+                return;
+            }
             bool host = room.self == room.host;
-            DrawSideHeading(right, "房间设置");
-            if (host)
-            {
-                string hostAddress = app.HostAddress;
-                ui.Label(right, "分享可用的房主地址", 30, 91, InnerWidth, 28, 15, Muted);
-                ui.Box(right, "Host address", 30, 124, 238, 49, Deep);
-                ui.Metric(right, hostAddress, 41, 126, 217, 45, 25, Ink);
-                ui.Action(right, "复制地址", 278, 124, 93, 49, () =>
-                {
-                    GUIUtility.systemCopyBuffer = hostAddress;
-                    ShowNotice("已复制 " + hostAddress);
-                }, size: 15);
-                if (app.HasMoreAddresses)
-                    ui.Action(right, "切换地址", 266, 178, 105, 32, () =>
-                    {
-                        app.NextAddress();
-                        Lobby(room, self);
-                    }, size: 13);
-                ui.Label(right, "对局轮数", 30, 192, 220, 29, 16, Ink, bold: true);
-                for (int i = 5; i <= 8; i++)
-                {
-                    int rounds = i;
-                    ui.Action(right, i.ToString(), 30 + (i - 5) * 87, 228, 80, 43,
-                        () => app.Command("rounds", value: rounds), i == room.rounds);
-                }
-            }
-            else
-            {
-                ui.Label(right, "房主设置的对局轮数", 30, 102, InnerWidth, 34, 16, Muted);
-                ui.Label(right, room.rounds + " 轮", 29, 146, InnerWidth, 74, 44, Gold, bold: true);
-            }
-
+            ui.Label(left, Rules(room.rounds, room.hints, room.seconds), 269, 429, 376, 33,
+                16, Green, TextAnchor.MiddleCenter, true);
+            LobbyOptions(right, room, host);
             Rule(right, 30, 289, InnerWidth, 1, Line);
             ui.Label(right, "已入座", 30, 302, 258, 32, 18, Ink, bold: true);
             DrawScores(right, room, 340, lobby: true);
             string start = room.poolCount == 0 ? "等待房主准备卡池…" : host ? "开始游戏  →" : "等待房主开局";
-            ui.Action(right, start, 30, 589, InnerWidth, 51, () => app.Command("start"), true, size: 18)
+            ui.Action(right, start, 30, 589, InnerWidth, 51, () => Play("start"), true, size: 18)
                 .interactable = host && room.seats.Length >= 2 && room.poolCount >= room.rounds * room.seats.Length;
             notice = ui.Label(right, host && room.seats.Length < 2 ? "至少需要 2 位玩家才能开局。" :
                 room.poolCount == 0 ? "卡池准备好后即可开局。" : "", 30, 641, InnerWidth, 39, 13, Muted);
@@ -453,7 +483,8 @@ namespace GuessYGO
 
         private void BuildHandControls(RoomView room, SeatView self)
         {
-            CloseModal();
+            if (chat == null)
+                CloseModal();
             Remove(handSidebar);
             ResetGuessControls();
             handSidebar = Place(sideSlot, "Hand controls", 0, 0, PanelWidth, ContentHeight);
@@ -464,14 +495,30 @@ namespace GuessYGO
 
             if (canGuess)
             {
-                ui.Label(right, "搜索卡名或别名，从候选中选择。", 31, 81, InnerWidth, 28, 15, Muted);
+                suggestionPage = 0;
+                if (solo != null)
+                {
+                    int count = solo.Choices.Length;
+                    ui.Label(right, $"卡名 {solo.Clue} 字  ·  {count} 张候选", 31, 80, 231, 31, 16, Green);
+                    if (count > CardSearch.SuggestionCount)
+                        ui.Action(right, "换一组", 267, 79, 104, 33, NextChoices);
+                }
+                else if (room.hints)
+                {
+                    hintButton = ui.Action(right, "获取提示", 202, 21, 169, 43,
+                        () => Play("hint", lastRoom.hintLevel + 1));
+                    hintText = ui.Label(right, "", 31, 79, InnerWidth, 33, 15, Green);
+                    Fit(hintText, 11);
+                }
+                else
+                    ui.Label(right, "搜索卡名或别名，从候选中选择。", 31, 81, InnerWidth, 28, 15, Muted);
                 guessEntry = ui.Entry(right, "Guess", "输入卡名、别名或关键词", "", 30, 114, InnerWidth, 44, 100);
                 guessEntry.navigation = new Navigation { mode = Navigation.Mode.None };
                 guessSuggestions = Place(right, "Guess suggestions", 30, 162, InnerWidth, 129);
                 guessEntry.onValueChanged.AddListener(SearchGuesses);
                 guessEntry.onSubmit.AddListener(_ => SubmitGuessFromKeyboard());
                 guessSubmit = ui.Action(right, "提交答案", 30, 298, 225, 43, Submit, true);
-                ui.Action(right, "跳过", 267, 298, 104, 43, () => app.Command("pass"));
+                ui.Action(right, "跳过", 267, 298, 104, 43, () => Play("pass"));
                 SearchGuesses("");
             }
             else if (guessing)
@@ -486,7 +533,7 @@ namespace GuessYGO
                 Color outcome = self.correct ? Green : self.passed ? Gold : Red;
                 ui.PanelBox(right, "Your answer", 30, 109, InnerWidth, 121, Surface, Line);
                 Rule(right, 30, 119, 4, 101, outcome);
-                ui.Label(right, self.correct ? "猜中了  +1" : self.passed ? "本轮跳过" : "本轮猜错", 45, 118, 305, 40,
+                ui.Label(right, self.correct ? "猜中了  +" + self.points : room.timedOut && !self.submitted ? "时间到 · 未提交" : self.passed ? "本轮跳过" : "本轮猜错", 45, 118, 305, 40,
                     22, outcome, bold: true);
                 ui.Label(right, self.cardName, 45, 160, 305, 60, 17, Ink);
             }
@@ -500,10 +547,13 @@ namespace GuessYGO
             Rule(right, 30, 568, InnerWidth, 1, Line);
             if (host)
             {
-                ui.Action(right, guessing ? "现在翻牌" : room.round == room.rounds ? "查看结算" : "下一轮  →",
-                    30, 590, 207, 49, () => app.Command(guessing ? "reveal" : "next"), true);
+                if (guessing && solo != null)
+                    ui.Label(right, "全员提交后自动翻牌", 30, 590, 207, 49, 15, Muted);
+                else
+                    ui.Action(right, guessing ? "现在翻牌" : room.round == room.rounds ? "查看结算" : "下一轮  →",
+                        30, 590, 207, 49, () => Play(guessing ? "reveal" : "next"), true);
                 ui.Action(right, "结束游戏", 249, 590, 122, 49, () => Confirm("提前结束本局？",
-                    "将公布本轮卡牌，并按已提交的答案结算。", "结束游戏", () => app.Command("end")), danger: true);
+                    "将公布本轮卡牌，并按已提交的答案结算。", "结束游戏", () => Play("end")), danger: true);
             }
             else
             {
@@ -536,11 +586,25 @@ namespace GuessYGO
                 DrawSeatStatus(handStatus, room, others[i], positions[i]);
 
             ui.PanelBox(handStatus, "Current round", 319, 264, 275, 164, Deep, Line);
-            Pill(handStatus, guessing ? "猜卡中" : "已翻牌", 393, 271, 127, guessing ? Gold : Green);
-            ui.Heading(handStatus, "第 " + room.round + " 轮", 324, 308, 264, 61, 43,
-                Ink, TextAnchor.MiddleCenter);
-            ui.Label(handStatus, guessing ? submitted + " / " + room.seats.Length + " 人已提交" : "本轮答案已公开",
-                328, 372, 258, 35, 15, Muted, TextAnchor.MiddleCenter);
+            UpdateHint(room);
+            bool timed = guessing && room.seconds > 0;
+            Pill(handStatus, timed ? $"第 {room.round} 轮" : guessing ? "猜卡中" : room.timedOut ? "时间到" : "已翻牌",
+                393, 271, 127, guessing ? Gold : Green);
+            if (timed)
+            {
+                countdown = ui.Metric(handStatus, "", 324, 305, 264, 65, 52, Ink, TextAnchor.MiddleCenter);
+                countdownEnd = Time.realtimeSinceStartupAsDouble + room.remaining;
+                displayedSeconds = -1;
+                UpdateCountdown();
+            }
+            else
+                ui.Heading(handStatus, "第 " + room.round + " 轮", 324, 308, 264, 61, 43, Ink, TextAnchor.MiddleCenter);
+            string status = solo == null ? "本轮答案已公开" : self.correct ? "你猜中了  +" + self.points :
+                self.passed ? "你已跳过" : "你猜错了";
+            if (guessing)
+                status = solo == null ? $"还有 {room.seats.Length - submitted} 人未提交" :
+                    submitted + " / " + room.seats.Length + " 人已提交";
+            ui.Label(handStatus, status, 328, 372, 258, 35, 15, Muted, TextAnchor.MiddleCenter);
             Rule(handStatus, 342, 411, 230, 3, Line);
             Rule(handStatus, 342, 411, guessing ? 230f * submitted / room.seats.Length : 230,
                 3, guessing ? Gold : Green);
@@ -573,7 +637,7 @@ namespace GuessYGO
             ui.Label(right, "分数", 305, 111, 66, 33, 14, Muted, TextAnchor.MiddleRight);
             DrawScores(right, room, 159, lobby: false);
             if (room.self == room.host)
-                ui.Action(right, "返回房间  →", 30, 588, InnerWidth, 53, () => app.Command("lobby"), true);
+                ui.Action(right, "返回房间  →", 30, 588, InnerWidth, 53, () => Play("lobby"), true);
             else
                 ui.Label(right, "等待房主返回房间", 30, 588, InnerWidth, 53, 16, Muted, TextAnchor.MiddleCenter);
             notice = ui.Label(right, "", 30, 643, InnerWidth, 32, 13, Red);
@@ -621,17 +685,17 @@ namespace GuessYGO
                     Ink, bold: seat.id == room.self), 10);
                 if (seat.id == room.self || seat.id == room.host)
                 {
-                    string role = (seat.id == room.host ? "房主" : "") + (seat.id == room.self ? " · 你" : "");
+                    string role = solo != null ? "你" : (seat.id == room.host ? "房主" : "") + (seat.id == room.self ? " · 你" : "");
                     ui.Label(parent, role.TrimStart(' ', '·'), 241, y, 73, rowHeight - 1,
                         compact ? 11 : 12, Gold, TextAnchor.MiddleRight);
                 }
                 if (!lobby)
                     ui.Label(parent, seat.score.ToString(), 321, y, 39, rowHeight - 1,
                         compact ? 13 : 16, Gold, TextAnchor.MiddleRight, true);
-                if (room.self == room.host && seat.id != room.host)
+                if (solo == null && room.self == room.host && seat.id != room.host)
                     ui.Action(parent, "移出", lobby ? 312 : 254, y + 1, 55, rowHeight - 3,
                         () => Confirm("移出玩家？", "将「" + seat.name + "」移出房间。", "移出",
-                            () => app.Command("kick", value: seat.id)), danger: true, size: compact ? 10 : 12);
+                            () => Play("kick", value: seat.id)), danger: true, size: compact ? 10 : 12);
             }
         }
 
@@ -679,8 +743,18 @@ namespace GuessYGO
         private void DrawSeatStatus(Transform parent, RoomView room, SeatView seat, Vector2 position)
         {
             bool guessing = room.phase == RoomPhase.Guessing;
-            string status = guessing ? seat.submitted ? "已提交" : "" : seat.correct ? "猜中 +1" : seat.passed ? "跳过" : "猜错";
-            if (status.Length != 0)
+            string status = guessing ? seat.submitted ? "已提交" : "" : seat.correct ? "猜中 +" + seat.points : seat.passed ? "跳过" : "猜错";
+            if (guessing && solo?.Latest?.Player == seat.id)
+            {
+                // Offset the bubble away from the adjacent name plate on the eight-seat table.
+                float offset = seat.id == room.self ? 0 : position.x < 160 ? -47 : position.x > 755 ? 47 :
+                    position.y > 435 ? Mathf.Sign(457 - position.x) * 30 : 0;
+                var bubble = ui.Box(parent, "Seat speech", position.x + offset - 70, position.y - 36, 140, 36, Paper).rectTransform;
+                Rule(bubble, 61 - offset, 28, 12, 12, Paper).rectTransform.localRotation = Quaternion.Euler(0, 0, -45);
+                Fit(ui.Label(bubble, solo.Latest.Text, 4, 0, 132, 36, 15, Deep, TextAnchor.MiddleCenter, true), 10);
+                motion.Enter(bubble, new Vector2(0, -6), 0.16f);
+            }
+            else if (status.Length != 0)
                 Pill(parent, status, position.x - 43, position.y - 19, 86, seat.correct || guessing ? Green : Gold, 25, 12);
         }
 
@@ -720,10 +794,7 @@ namespace GuessYGO
                 FocusEntry(ipEntry);
                 return;
             }
-            if (joinMode)
-                app.Join(host, player);
-            else
-                app.Host(player);
+            this.SendCommand(new EnterRoomCommand { Name = player, Address = joinMode ? host : null });
         }
 
         private static void FocusEntry(InputField input)
@@ -736,8 +807,18 @@ namespace GuessYGO
 
         private void SearchGuesses(string input)
         {
-            guessMatches = guessSearch.Find(input, out selectedGuess);
-            guessHeading = string.IsNullOrWhiteSpace(input) ? "热门推荐" : "候选卡牌";
+            if (solo != null && string.IsNullOrWhiteSpace(input))
+            {
+                selectedGuess = null;
+                guessMatches = solo.Choices.Skip(suggestionPage * CardSearch.SuggestionCount)
+                    .Take(CardSearch.SuggestionCount).ToArray();
+                guessHeading = "候选卡牌";
+            }
+            else
+            {
+                guessMatches = guessSearch.Find(input, out selectedGuess);
+                guessHeading = string.IsNullOrWhiteSpace(input) ? "热门推荐" : "候选卡牌";
+            }
             highlightedGuess = -1;
             DrawGuessSuggestions();
             ShowNotice("");
@@ -806,7 +887,7 @@ namespace GuessYGO
             if (selectedGuess == null)
                 ShowNotice("请先选择候选卡牌，或点击跳过。");
             else
-                app.Command("guess", value: selectedGuess.id);
+                Play("guess", value: selectedGuess.id);
         }
 
         private Transform Dialog(string title, float height)
@@ -863,13 +944,15 @@ namespace GuessYGO
             {
                 if (connecting)
                 {
-                    app.Leave();
+                    Leave();
                     return;
                 }
                 entryFormVisible = false;
                 nameEntry = ipEntry = null;
                 notice = null;
             }
+            StopBrowsing();
+            ClearChat();
             RectTransform closing = modal;
             modal = null;
             if (closing != null)
@@ -878,6 +961,8 @@ namespace GuessYGO
 
         private void CloseModal()
         {
+            StopBrowsing();
+            ClearChat();
             Remove(modal);
             modal = null;
         }
@@ -906,7 +991,10 @@ namespace GuessYGO
 
         public void Dispose()
         {
-            ClearArtwork();
+            StopBrowsing();
+            this.UnRegisterAll();
+            updates.Dispose();
+            art.ClearRoom();
             ui.Dispose();
         }
     }

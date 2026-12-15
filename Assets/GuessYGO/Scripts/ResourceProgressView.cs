@@ -1,11 +1,14 @@
 using System;
+using QFramework;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace GuessYGO
 {
-    internal sealed class ResourceProgressView
+    internal sealed class ResourceProgressView : IController
     {
+        public IArchitecture GetArchitecture() => GameArchitecture.Interface;
+        private readonly IUnRegister binding;
         private readonly RectTransform root;
         private readonly RectTransform panel;
         private readonly Image backdrop;
@@ -35,7 +38,13 @@ namespace GuessYGO
             retry.targetGraphic = target;
             retry.onClick.AddListener(() => onRetry());
             Label(target.transform, font, "尝试加载", 0, 46, 18).rectTransform.sizeDelta = new Vector2(148, 46);
-            Show("准备中", 0);
+            binding = this.GetModel<GameUIModel>().Startup.Register(state =>
+            {
+                if (state.Label == null)
+                    Failed();
+                else
+                    Show(state.Label, state.Progress);
+            });
         }
 
         private static Text Label(Transform parent, Font font, string value, int top, int height, int size)
@@ -51,14 +60,14 @@ namespace GuessYGO
             return label;
         }
 
-        public void Show(string message, float progress)
+        private void Show(string message, float progress)
         {
             retry.gameObject.SetActive(false);
             status.text = message == "下载中" ? message + "  " + Mathf.FloorToInt(progress * 100) + "%" : message;
             fill.localScale = new Vector3(Mathf.Clamp01(progress), 1, 1);
         }
 
-        public void Failed()
+        private void Failed()
         {
             status.text = "无法加载游戏内容";
             retry.gameObject.SetActive(true);
@@ -69,6 +78,7 @@ namespace GuessYGO
 
         public void Close()
         {
+            binding.UnRegister();
             UnityEngine.Object.Destroy(root.gameObject);
             UnityEngine.Object.Destroy(backdrop.gameObject);
         }

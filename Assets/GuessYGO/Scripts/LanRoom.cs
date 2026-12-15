@@ -15,7 +15,7 @@ namespace GuessYGO
     internal sealed class LanRoom : IDisposable
     {
         public const int Port = 37428;
-        private const int Protocol = 3;
+        internal const int Protocol = 4;
         internal const int MaxCardImageBytes = 256 * 1024;
         private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(8);
         private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(4);
@@ -39,6 +39,7 @@ namespace GuessYGO
         private string catalogMessage;
         private RoomGame game;
         private TcpListener listener;
+        private LanDiscovery discovery;
         private WirePeer connection;
         private DateTime heard;
         private DateTime nextHeartbeat;
@@ -60,6 +61,7 @@ namespace GuessYGO
             SearchCards?.Invoke(pool.SearchCards);
             listener = new TcpListener(IPAddress.Any, Port);
             listener.Start(RoomGame.MaxPlayers);
+            discovery = LanDiscovery.Open(host: true);
             _ = Accept(listener);
             Publish();
         }
@@ -72,6 +74,11 @@ namespace GuessYGO
 
         public void Pump()
         {
+            if (disposed)
+                return;
+            discovery?.Pump(host: true);
+            if (game != null && game.Tick())
+                Publish();
             for (int i = 0; i < 128 && !disposed && events.TryDequeue(out Action action); i++)
                 action();
             if (disposed)
@@ -304,6 +311,8 @@ namespace GuessYGO
 
         private void Apply(int sender, RoomCommand command, WirePeer origin)
         {
+            if (game.Tick())
+                Publish();
             string error = game.Apply(sender, command, out int kicked);
             if (error != null)
             {
@@ -327,10 +336,26 @@ namespace GuessYGO
                 if (target != null)
                     CloseGuest(target, "你已被房主移出房间。");
             }
+            if (command.action == "hint")
+            {
+                RoomView personal = game.ViewFor(sender);
+                if (origin == null)
+                    Changed?.Invoke(personal);
+                else
+                    origin.Send(JsonUtility.ToJson(new RoomMessage { kind = "view", view = personal }));
+                return;
+            }
             Publish();
         }
 
-        private void Publish()
+        public void ArtworkReady(int id)
+        {
+            // Reuse per-seat visibility and deduplication without resetting the player's input.
+            if (!disposed && roomArt != null && roomArt.ContainsKey(id))
+                Publish(artOnly: true);
+        }
+
+        private void Publish(bool artOnly = false)
         {
             foreach (var pair in guests)
             {
@@ -343,6 +368,8 @@ namespace GuessYGO
                     guest.SentCatalog = true;
                 }
                 RoomView view = game.ViewFor(guest.Id);
+                if (!artOnly)
+                    pair.Key.Send(JsonUtility.ToJson(new RoomMessage { kind = "view", view = view }));
                 if (roomArt != null)
                 {
                     foreach (SeatView seat in view.seats)
@@ -360,7 +387,6 @@ namespace GuessYGO
                         pair.Key.Send(message);
                     }
                 }
-                pair.Key.Send(JsonUtility.ToJson(new RoomMessage { kind = "view", view = view }));
             }
             RoomView hostView = game.ViewFor(RoomGame.HostId);
             if (roomArt != null)
@@ -371,7 +397,11 @@ namespace GuessYGO
                         Artwork?.Invoke(seat.cardId, bytes);
                 }
             }
-            Changed?.Invoke(hostView);
+            if (!artOnly)
+            {
+                discovery?.Advertise(hostView);
+                Changed?.Invoke(hostView);
+            }
         }
 
         private void CloseGuest(WirePeer peer, string notice)
@@ -404,6 +434,7 @@ namespace GuessYGO
             if (disposed)
                 return;
             disposed = true;
+            discovery?.Dispose();
             listener?.Stop();
             lifetime.Cancel();
             foreach (WirePeer peer in sockets.Keys)
