@@ -15,7 +15,7 @@ namespace GuessYGO
 {
     internal sealed class OnlineCardPool : AbstractSystem
     {
-        private const int RankedCount = 96;
+        private const int RankedCount = RoomGame.RoomPoolSize * 3 / 2;
         private const int MetadataBatchSize = 100;
         private const int ParallelDownloads = 4;
         private const string RankingUrl = "https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes";
@@ -67,65 +67,51 @@ namespace GuessYGO
             [DataMember] public string types;
         }
 
-        private readonly Dictionary<int, Card> builtIn;
         private readonly List<UnityWebRequest> requests = new List<UnityWebRequest>();
         private readonly System.Random random = new System.Random();
         private readonly DailyCardCache cache;
-        private readonly GameResources resources;
         private RoomPool daily;
         private DateTime day;
         private DateTime lastAttempt;
         private double checkAfter;
         private double retryAfter;
         private bool updating;
-        private int ready;
+        private bool loadingMetadata;
         private GameUIModel model;
 
-        public bool LoadingMetadata { get; private set; }
-
-        public OnlineCardPool(GameResources resources, string directory)
-        {
-            this.resources = resources;
-            builtIn = resources.Snapshot.cards.ToDictionary(card => card.id);
-            cache = new DailyCardCache(directory);
-        }
+        public OnlineCardPool(string directory) => cache = new DailyCardCache(directory);
 
         protected override void OnInit()
         {
             model = this.GetModel<GameUIModel>();
             daily = cache.Load(out day);
             if (daily != null)
-            {
-                foreach (Card card in daily.SearchCards)
-                    if (string.IsNullOrEmpty(card.types) && builtIn.TryGetValue(card.id, out Card bundled))
-                        card.types = bundled.types;
                 RestoreImages();
-            }
         }
 
         private void RestoreImages()
         {
-            ready = 0;
             foreach (Card card in daily.Cards)
             {
-                if (!builtIn.ContainsKey(card.id))
-                {
-                    byte[] bytes = cache.LoadImage(card.id);
-                    if (bytes == null)
-                        continue;
+                byte[] bytes = cache.LoadImage(card.id);
+                if (bytes != null)
                     daily.Images.Add(card.id, bytes);
-                }
-                ready++;
             }
         }
 
-        public RoomPool CreateRoomPool()
+        public bool TryGetRoomPool(out RoomPool pool)
         {
-            if (daily != null && (day == DateTime.Today || ready == RoomGame.RoomPoolSize))
-                return daily;
-            Card[] fallback = resources.Snapshot.cards;
-            Card[] cards = CardPool.Shuffle(fallback, random).Take(RoomGame.RoomPoolSize).ToArray();
-            return new RoomPool(cards, fallback, null);
+            if (daily != null && (day == DateTime.Today || daily.Images.Count == RoomGame.RoomPoolSize))
+            {
+                pool = daily;
+                return true;
+            }
+
+            // A player can retry immediately after reconnecting instead of waiting for the timer.
+            if (!updating)
+                lastAttempt = default;
+            pool = null;
+            return false;
         }
 
         public bool NeedsRefresh(bool atHome)
@@ -138,15 +124,15 @@ namespace GuessYGO
             if (atHome && day != today)
                 return lastAttempt != today || now >= retryAfter;
             // Keep serving missing images across midnight until the room closes.
-            return daily != null && ready < RoomGame.RoomPoolSize && now >= retryAfter;
+            return daily != null && daily.Images.Count < RoomGame.RoomPoolSize && now >= retryAfter;
         }
 
         public IEnumerator Refresh()
         {
             updating = true;
             DateTime today = DateTime.Today;
-            LoadingMetadata = day != today && this.GetSystem<RoomSystem>().AtHome;
-            if (LoadingMetadata)
+            loadingMetadata = day != today && this.GetSystem<RoomSystem>().AtHome;
+            if (loadingMetadata)
                 lastAttempt = today;
             IEnumerator update = UpdateDaily(today);
             try
@@ -168,8 +154,8 @@ namespace GuessYGO
             }
             finally
             {
-                retryAfter = Time.realtimeSinceStartupAsDouble + (LoadingMetadata ? 300 : 30);
-                LoadingMetadata = false;
+                retryAfter = Time.realtimeSinceStartupAsDouble + (loadingMetadata ? 300 : 30);
+                loadingMetadata = false;
                 updating = false;
                 model.Daily.Value = default;
                 CancelRequests();
@@ -178,7 +164,7 @@ namespace GuessYGO
 
         private IEnumerator UpdateDaily(DateTime today)
         {
-            if (LoadingMetadata)
+            if (loadingMetadata)
             {
                 model.Daily.Value = new DownloadState("正在更新卡牌资料", 0.02f);
                 var cards = new List<Card>(RankedCount);
@@ -197,40 +183,20 @@ namespace GuessYGO
                 day = today;
                 RestoreImages();
                 cache.Save(daily, day);
-                LoadingMetadata = false;
+                loadingMetadata = false;
             }
 
             ReportImages();
-            IEnumerator images = PrepareImages(Time.realtimeSinceStartup + 35);
+            IEnumerator images = PrepareImages();
             while (images.MoveNext())
                 yield return null;
-            if (ready != RoomGame.RoomPoolSize)
-                yield break;
-
-            if (daily.Images.Count < RoomGame.RoomPoolSize)
-            {
-                // YooAsset may still be fetching the built-in art in remote play mode.
-                if (!resources.BackgroundFinished)
-                {
-                    model.Daily.Value = new DownloadState("正在准备本地卡图", 0.98f);
-                    while (!resources.BackgroundFinished)
-                        yield return null;
-                }
-                foreach (Card card in daily.Cards)
-                {
-                    if (!builtIn.ContainsKey(card.id))
-                        continue;
-                    string address = card.id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    if (!resources.Package.IsLocationValid(address) || resources.Package.GetDownloadSize(address) > 0)
-                        yield break;
-                }
-            }
-            if (day == DateTime.Today)
+            if (daily.Images.Count == RoomGame.RoomPoolSize && day == DateTime.Today)
                 this.SendEvent<DailyPoolReady>();
         }
 
         private void ReportImages()
         {
+            int ready = daily.Images.Count;
             model.Daily.Value = new DownloadState($"卡图  {ready} / {RoomGame.RoomPoolSize}",
                 0.25f + 0.75f * ready / RoomGame.RoomPoolSize);
         }
@@ -273,7 +239,7 @@ namespace GuessYGO
             model.Daily.Value = new DownloadState("正在整理卡名", 0.18f);
             RankingRow[] rows = parsing.Result;
             var seen = new HashSet<int>();
-            for (int offset = 0; offset < rows.Length && offset < MetadataBatchSize * 3 &&
+            for (int offset = 0; offset < rows.Length && offset < RankedCount + MetadataBatchSize * 2 &&
                 cards.Count < RankedCount && Time.realtimeSinceStartup < deadline; offset += MetadataBatchSize)
             {
                 RankingRow[] batch = rows.Skip(offset).Take(MetadataBatchSize).ToArray();
@@ -308,15 +274,13 @@ namespace GuessYGO
                     if (name == null || !seen.Add(entry.id))
                         continue;
 
-                    builtIn.TryGetValue(entry.id, out Card bundled);
                     string[] aliases = new[] { text.name, text.sc_name, text.md_name, text.jp_name, text.en_name, row.name }
-                        .Concat(bundled?.aliases ?? Array.Empty<string>())
                         .Where(value => !string.IsNullOrWhiteSpace(value) && value != name)
                         .Distinct().ToArray();
                     cards.Add(new Card
                     {
                         id = entry.id, name = name, aliases = aliases, rank = cards.Count + 1,
-                        types = string.IsNullOrWhiteSpace(text.types) ? bundled?.types : text.types,
+                        types = text.types,
                         weeklyViews = stats.viewsweek
                     });
                     if (cards.Count == RankedCount)
@@ -356,16 +320,16 @@ namespace GuessYGO
             }
         }
 
-        private IEnumerator PrepareImages(float deadline)
+        private IEnumerator PrepareImages()
         {
             var downloads = new List<(Card card, UnityWebRequest request)>(ParallelDownloads);
             int index = 0;
-            while (Time.realtimeSinceStartup < deadline)
+            while (true)
             {
                 while (index < daily.Cards.Length && downloads.Count < ParallelDownloads)
                 {
                     Card card = daily.Cards[index++];
-                    if (builtIn.ContainsKey(card.id) || daily.Images.ContainsKey(card.id))
+                    if (daily.Images.ContainsKey(card.id))
                         continue;
                     var request = UnityWebRequest.Get(CardImageUrl + card.id + ".jpg");
                     downloads.Add((card, Begin(request, 7)));
@@ -388,7 +352,6 @@ namespace GuessYGO
                     if (!DailyCardCache.IsJpeg(image))
                         continue;
                     daily.Images.Add(card.id, image);
-                    ready++;
                     cache.SaveImage(card.id, image);
                     ReportImages();
                     this.GetSystem<RoomSystem>().ArtworkReady(card.id);

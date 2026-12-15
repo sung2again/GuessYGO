@@ -15,7 +15,7 @@ namespace GuessYGO
     internal sealed class LanRoom : IDisposable
     {
         public const int Port = 37428;
-        internal const int Protocol = 4;
+        internal const int Protocol = 5;
         internal const int MaxCardImageBytes = 256 * 1024;
         private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(8);
         private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(4);

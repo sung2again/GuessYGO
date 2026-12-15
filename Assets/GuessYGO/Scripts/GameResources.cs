@@ -11,20 +11,17 @@ namespace GuessYGO
         internal const string PackageName = "GuessYGO";
         private readonly List<AssetHandle> homeAssets = new List<AssetHandle>();
         private ResourceDownloaderOperation downloader;
-        public ResourcePackage Package { get; private set; }
+        private ResourcePackage package;
         public Font BodyFont { get; private set; }
         public Font DisplayFont { get; private set; }
         public Texture2D Illustration { get; private set; }
-        public CardPool Snapshot { get; private set; }
-        public bool BackgroundFinished { get; private set; }
 
         public IEnumerator Prepare(string remoteUrl, Action<string, float> report)
         {
             if (!YooAssets.IsInitialized)
                 YooAssets.Initialize();
-            if (!YooAssets.TryGetPackage(PackageName, out var package))
+            if (!YooAssets.TryGetPackage(PackageName, out package))
                 package = YooAssets.CreatePackage(PackageName);
-            Package = package;
             while (package.InitializeStatus == EOperationStatus.Processing)
                 yield return null;
             if (package.InitializeStatus != EOperationStatus.Succeeded)
@@ -65,38 +62,20 @@ namespace GuessYGO
 
             AssetHandle body = Load<Font>("NotoSansSC-Regular");
             AssetHandle display = Load<Font>("BarlowCondensed-SemiBold");
-            AssetHandle snapshot = Load<TextAsset>("PopularCards");
             // Older remote manifests have no card illustration. Use the built-in card back there.
             AssetHandle illustration = package.IsLocationValid("HomeCards") ? Load<Texture2D>("HomeCards") : null;
             yield return body;
             yield return display;
-            yield return snapshot;
             if (illustration != null)
                 yield return illustration;
             BodyFont = Read<Font>(body);
             DisplayFont = Read<Font>(display);
             Illustration = illustration?.AssetObject as Texture2D;
-            Snapshot = JsonUtility.FromJson<CardPool>(Read<TextAsset>(snapshot).text);
-            if (Snapshot?.cards == null || Snapshot.cards.Length < RoomGame.RoomPoolSize)
-                throw new InvalidOperationException("内置卡池不完整。");
-            snapshot.Release();
-            homeAssets.Remove(snapshot);
             if (!string.IsNullOrEmpty(remoteUrl))
             {
                 PlayerPrefs.SetString(versionKey, selected);
                 PlayerPrefs.Save();
             }
-        }
-
-        public IEnumerator DownloadRemaining()
-        {
-            downloader = Package.CreateResourceDownloader(new ResourceDownloaderOptions(2, 2));
-            downloader.StartDownload();
-            yield return downloader;
-            BackgroundFinished = true;
-            if (downloader.Status != EOperationStatus.Succeeded)
-                Debug.LogWarning("后台资源下载未完成：" + downloader.Error);
-            downloader = null;
         }
 
         private static InitializePackageOptions CreateOptions(string remoteUrl)
@@ -134,7 +113,7 @@ namespace GuessYGO
 
         private AssetHandle Load<T>(string address) where T : UnityEngine.Object
         {
-            var handle = Package.LoadAssetAsync<T>(address);
+            var handle = package.LoadAssetAsync<T>(address);
             homeAssets.Add(handle);
             return handle;
         }

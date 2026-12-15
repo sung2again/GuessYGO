@@ -62,11 +62,19 @@ namespace GuessYGO
 
         protected override void OnInit() => model = this.GetModel<GameUIModel>();
 
+        private bool TryGetRoomPool(out RoomPool pool)
+        {
+            if (this.GetSystem<OnlineCardPool>().TryGetRoomPool(out pool))
+                return true;
+            Notice("正在下载卡池，请保持联网，资料就绪后再试。");
+            return false;
+        }
+
         public void PlaySolo()
         {
-            if (!AtHome)
+            if (!AtHome || !TryGetRoomPool(out RoomPool pool))
                 return;
-            solo = new SoloRoom(this.GetSystem<OnlineCardPool>().CreateRoomPool());
+            solo = new SoloRoom(pool);
             PublishSolo();
         }
 
@@ -101,6 +109,10 @@ namespace GuessYGO
                 return;
             }
 
+            RoomPool pool = null;
+            if (address == null && !TryGetRoomPool(out pool))
+                return;
+
             session = new LanRoom();
             session.Changed += view => model.Table.Value = new TableState { Room = view };
             session.Notice += Notice;
@@ -119,7 +131,7 @@ namespace GuessYGO
             {
                 hostAddresses = LanRoom.LocalAddresses();
                 hostAddressIndex = 0;
-                session.Host(this.GetSystem<OnlineCardPool>().CreateRoomPool(), name);
+                session.Host(pool, name);
             }
             catch (SocketException error)
             {

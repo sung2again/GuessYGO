@@ -81,7 +81,7 @@ namespace GuessYGO
         private const int MinPlayers = 2;
         public const int MinRounds = 5;
         public const int MaxRounds = 8;
-        public const int RoomPoolSize = MaxPlayers * MaxRounds;
+        public const int RoomPoolSize = 256;
 
         private sealed class Seat
         {
@@ -123,7 +123,7 @@ namespace GuessYGO
         {
             now = clock ?? Clock;
             pool = roomPool.Cards;
-            poolStatus = (roomPool.Images == null ? "内置热门卡池 · " : "在线热门卡池 · ") + pool.Length + " 张";
+            poolStatus = $"在线热门卡池 · {pool.Length} 张";
             foreach (Card card in roomPool.SearchCards)
                 answerIds.Add(card.id);
             AddPlayer(hostName, out _);

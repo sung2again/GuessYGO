@@ -3,16 +3,11 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using UnityEngine.UI;
-using YooAsset;
 
 namespace GuessYGO
 {
-    [Serializable]
-    internal sealed class CardPool
+    internal static class CardPool
     {
-        public string snapshot;
-        public Card[] cards;
-
         public static Card[] Shuffle(Card[] cards, System.Random random)
         {
             var shuffled = (Card[])cards.Clone();
@@ -104,12 +99,9 @@ namespace GuessYGO
 
     internal sealed class CardArt
     {
-        private readonly ResourcePackage package;
         private readonly Dictionary<int, Texture2D> roomArt = new Dictionary<int, Texture2D>();
 
         public event Action<int, Texture2D> Loaded;
-
-        public CardArt(ResourcePackage package) => this.package = package;
 
         public void Add(int id, byte[] jpg)
         {
@@ -141,7 +133,7 @@ namespace GuessYGO
                 target.enabled = true;
                 return;
             }
-            target.gameObject.AddComponent<CardImageHandle>().Bind(this, package, id, target);
+            target.gameObject.AddComponent<CardImageHandle>().Bind(this, id, target);
         }
     }
 }

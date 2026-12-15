@@ -82,7 +82,7 @@ namespace GuessYGO
         public GuessTable(Transform canvas, GameResources resources, Font startupFont)
         {
             ui = new TableCanvas(resources, startupFont);
-            art = new CardArt(resources.Package);
+            art = new CardArt();
             nickname = PlayerPrefs.GetString(NicknamePreference, "");
             address = PlayerPrefs.GetString(AddressPreference, "");
             ui.Backdrop(canvas.parent);
@@ -311,6 +311,14 @@ namespace GuessYGO
 
         private void ShowNotice(string message)
         {
+            if (screen == ScreenPage.Home && !entryFormVisible)
+            {
+                if (notice != null)
+                    Remove(notice.transform);
+                notice = ui.Label(homeMenu, message, 0, 158, 540, 38, 18, Gold, TextAnchor.MiddleCenter);
+                UnityEngine.Object.Destroy(notice.gameObject, 4);
+                return;
+            }
             if (notice != null)
             {
                 notice.text = message;

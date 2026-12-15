@@ -47,19 +47,3 @@ MonoBehaviour:
         AddressRuleName: AddressByFileName
         PackRuleName: PackGroup
         FilterRuleName: CollectAll
-      - CollectPath: Assets/GuessYGO/GameAssets/PopularCards.json
-        CollectorGUID: bed03f6092a9546e9a41c6266b0c1b36
-        CollectorType: 0
-        AddressRuleName: AddressByFileName
-        PackRuleName: PackGroup
-        FilterRuleName: CollectAll
-    - GroupName: CardArt
-      AssetTags: CardArt
-      ActiveRuleName: EnableGroup
-      Collectors:
-      - CollectPath: Assets/GuessYGO/GameAssets/CardArt
-        CollectorGUID: 42359ca8d2f24432f8f7a56f6d83ac8f
-        CollectorType: 0
-        AddressRuleName: AddressByFileName
-        PackRuleName: PackSeparately
-        FilterRuleName: CollectAll

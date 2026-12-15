@@ -69,7 +69,7 @@ namespace GuessYGO
                     if (!prepare.MoveNext())
                     {
                         onlinePool = GameArchitecture.Interface.RegisterSystem(new OnlineCardPool(
-                            resources, Path.Combine(Application.persistentDataPath, "DailyCards")));
+                            Path.Combine(Application.persistentDataPath, "DailyCards")));
                         break;
                     }
                 }
@@ -89,10 +89,6 @@ namespace GuessYGO
             table.Bind();
             progressView.Close();
             progressView = null;
-            yield return null;
-            while (onlinePool.LoadingMetadata)
-                yield return null;
-            yield return resources.DownloadRemaining();
         }
 
         private void UpdateSafeArea()
